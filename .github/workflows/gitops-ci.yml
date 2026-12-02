@@ -29,8 +29,7 @@ jobs:
           curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
             | tar -xz -C "$HOME/.local/bin" kubeconform
 
-          KYVERNO_VER=$(curl -sSL https://api.github.com/repos/kyverno/kyverno/releases/latest | grep '"tag_name"' | head -n1 | cut -d'"' -f4)
-          curl -sSL "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VER}/kyverno-cli_${KYVERNO_VER}_linux_x86_64.tar.gz" \
+          curl -sSL "https://github.com/kyverno/kyverno/releases/download/v1.20.0/kyverno-cli_v1.20.0_linux_x86_64.tar.gz" \
             | tar -xz -C "$HOME/.local/bin" kyverno
 
           "$HOME/.local/bin/gitleaks" version
