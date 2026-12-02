@@ -16,14 +16,14 @@ spec:
     - name: scope-to-poc-prod
       expression: "object.metadata.namespace == 'poc-prod'"
   matchImageReferences:
-    - glob: "ghcr.io/karan-devops-509/poc-app*"
+    - glob: "*"
   attestors:
     - name: github-actions-oidc
       cosign:
         keyless:
           identities:
             - issuer: https://token.actions.githubusercontent.com
-              subjectRegExp: "^https://github.com/karan-devops-509/poc-app/"
+              subjectRegExp: "^https://github.com/karan-devops-509/gitops-poc/\\.github/workflows/deploy\\.yml@refs/heads/main$"
   validations:
     - message: "Images deployed to poc-prod must carry a valid GitHub Actions Cosign signature."
       expression: >-
