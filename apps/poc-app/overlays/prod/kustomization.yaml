@@ -4,26 +4,26 @@ kind: Kustomization
 namespace: poc-prod
 
 resources:
-  - ../../base
-  - configmap.yaml
-  - poc-app-secret.sealed.yaml
+- ../../base
+- configmap.yaml
+- poc-app-secret.sealed.yaml
 
 components:
-  - ../../../../components/hardening
+- ../../../../components/hardening
 
 patches:
-  - target:
-      kind: Deployment
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
       name: poc-app
-    patch: |-
-      apiVersion: apps/v1
-      kind: Deployment
-      metadata:
-        name: poc-app
-      spec:
-        replicas: 2
+    spec:
+      replicas: 2
+  target:
+    kind: Deployment
+    name: poc-app
 
 images:
-  - name: ghcr.io/karan-devops-509/poc-app
-    newName: nginxinc/nginx-unprivileged
-    digest: sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
+- digest: sha256:09ee704c87e0b7f341504853f6e111bed69c0d0ffd2cd94802b0441a8cb91595
+  name: ghcr.io/karan-devops-509/poc-app
+  newName: ghcr.io/karan-devops-509/poc-app

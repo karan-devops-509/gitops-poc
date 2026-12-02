@@ -4,4 +4,4 @@ metadata:
   name: poc-app-config
 data:
   APP_ENV: prod
-  APP_VERSION: bootstrap
+  APP_VERSION: promoted-eec91b0
