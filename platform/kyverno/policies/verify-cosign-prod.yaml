@@ -1,4 +1,3 @@
-# Activate in Phase 2 once poc-app is built and signed with Cosign keyless in GitHub Actions.
 apiVersion: policies.kyverno.io/v1
 kind: ImageValidatingPolicy
 metadata:
@@ -18,7 +17,7 @@ spec:
   matchImageReferences:
     - glob: "*"
   attestors:
-    - name: github-actions-oidc
+    - name: githubActionsOidc
       cosign:
         keyless:
           identities:
@@ -27,4 +26,4 @@ spec:
   validations:
     - message: "Images deployed to poc-prod must carry a valid GitHub Actions Cosign signature."
       expression: >-
-        images.containers.map(image, verifyImageSignatures(image, [attestors.github-actions-oidc])).all(e, e > 0)
+        images.containers.map(image, verifyImageSignatures(image, [attestors.githubActionsOidc])).all(e, e > 0)
