@@ -4,4 +4,4 @@ metadata:
   name: poc-app-config
 data:
   APP_ENV: dev
-  APP_VERSION: bootstrap
+  APP_VERSION: 5d083f4
