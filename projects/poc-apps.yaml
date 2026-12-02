@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: poc-apps
+  namespace: argocd
+spec:
+  description: "Scoped AppProject for GitOps 2.0 POC (poc-dev and poc-prod only)"
+  sourceRepos:
+    - https://github.com/karan-devops-509/gitops-poc.git
+  destinations:
+    - namespace: poc-dev
+      server: https://kubernetes.default.svc
+    - namespace: poc-prod
+      server: https://kubernetes.default.svc
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"

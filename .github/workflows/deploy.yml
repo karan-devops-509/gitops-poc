@@ -1,0 +1,164 @@
+name: Unified Build, Scan, Sign & Promote
+
+on:
+  workflow_call:
+    inputs:
+      service_name:
+        required: true
+        type: string
+      target_env:
+        required: true
+        type: string
+      image_digest:
+        required: false
+        type: string
+        default: ""
+      gitops_repo:
+        required: false
+        type: string
+        default: gitops-poc
+    secrets:
+      GITOPS_APP_ID:
+        required: true
+      GITOPS_APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  build-or-promote:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Checkout service repo
+        uses: actions/checkout@v4
+
+      - name: Mint Short-Lived GitHub App Token (1h)
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.GITOPS_APP_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          repositories: ${{ inputs.gitops_repo }}
+
+      - name: Install Syft, Cosign & Trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b "$HOME/.local/bin"
+          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b "$HOME/.local/bin"
+
+          COSIGN_VER=$(curl -sSL https://api.github.com/repos/sigstore/cosign/releases/latest | grep '"tag_name"' | head -n1 | cut -d'"' -f4)
+          curl -sSfL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VER}/cosign-linux-amd64" -o "$HOME/.local/bin/cosign"
+          chmod +x "$HOME/.local/bin/cosign"
+
+      - name: Login to GHCR
+        if: inputs.target_env == 'dev'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, Trivy Scan, SBOM & Cosign Sign (Dev)
+        id: build
+        if: inputs.target_env == 'dev'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IMAGE="ghcr.io/${OWNER_LOWER}/${{ inputs.service_name }}"
+
+          docker build -t "${IMAGE}:${SHORT_SHA}" .
+          trivy image --exit-code 1 --severity CRITICAL,HIGH "${IMAGE}:${SHORT_SHA}"
+
+          docker push "${IMAGE}:${SHORT_SHA}"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}:${SHORT_SHA}")
+
+          syft "${DIGEST}" -o cyclonedx-json=sbom.cdx.json
+          cosign sign --yes "${DIGEST}"
+          cosign attest --yes --predicate sbom.cdx.json --type cyclonedx "${DIGEST}"
+
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "version=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Fast CVE Re-Scan & Cosign Verify (Prod Promotion)
+        id: promote
+        if: inputs.target_env == 'prod'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${{ inputs.image_digest }}" ]; then
+            echo "ERROR: image_digest is required when target_env=prod" >&2
+            exit 1
+          fi
+          cosign verify \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            "${{ inputs.image_digest }}"
+          trivy image --exit-code 1 --severity CRITICAL "${{ inputs.image_digest }}"
+
+          echo "digest=${{ inputs.image_digest }}" >> "$GITHUB_OUTPUT"
+          echo "version=promoted-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout GitOps Repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/${{ inputs.gitops_repo }}
+          token: ${{ steps.app-token.outputs.token }}
+          path: gitops-repo
+
+      - name: Open Pull Request to GitOps Repo
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          TARGET_DIGEST="${{ steps.build.outputs.digest || steps.promote.outputs.digest }}"
+          TARGET_VER="${{ steps.build.outputs.version || steps.promote.outputs.version }}"
+          OVERLAY_DIR="apps/${{ inputs.service_name }}/overlays/${{ inputs.target_env }}"
+          BRANCH="ci/${{ inputs.service_name }}-${{ inputs.target_env }}-${GITHUB_SHA::7}"
+
+          cd gitops-repo
+          git config user.name "gitops-poc-bot[bot]"
+          git config user.email "gitops-poc-bot[bot]@users.noreply.github.com"
+
+          git checkout -b "$BRANCH"
+
+          (
+            cd "$OVERLAY_DIR"
+            if command -v kustomize >/dev/null 2>&1; then
+              kustomize edit set image "ghcr.io/${{ github.repository_owner }}/${{ inputs.service_name }}=${TARGET_DIGEST}"
+            else
+              TARGET_DIGEST="$TARGET_DIGEST" yq -i '
+                (.images[0].newName) = (env(TARGET_DIGEST) | split("@") | .[0]) |
+                (.images[0].digest) = (env(TARGET_DIGEST) | split("@") | .[1])
+              ' kustomization.yaml
+            fi
+          )
+
+          TARGET_VER="$TARGET_VER" yq -i '.data.APP_VERSION = env(TARGET_VER)' "$OVERLAY_DIR/configmap.yaml"
+
+          git add "$OVERLAY_DIR"
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(${{ inputs.service_name }}): deploy ${TARGET_VER} to ${{ inputs.target_env }}"
+          git push -u origin "$BRANCH"
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(${{ inputs.service_name }}): update ${{ inputs.target_env }} to ${TARGET_VER}" \
+            --body "Automated GitOps PR from \`${{ github.repository }}\` (\`${GITHUB_SHA::7}\`).
+
+- **Environment:** \`${{ inputs.target_env }}\`
+- **Immutable Image:** \`${TARGET_DIGEST}\`
+- **Controls:** Trivy scanned, CycloneDX SBOM attached, Cosign signed."

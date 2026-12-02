@@ -1,0 +1,39 @@
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-poc-hardening-and-limits
+spec:
+  validationActions:
+    - Deny
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: scope-to-poc-namespaces
+      expression: "object.metadata.namespace in ['poc-dev', 'poc-prod']"
+  validations:
+    - message: "Containers must define CPU/Memory requests and limits."
+      expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.requests) && has(c.resources.requests.cpu) && has(c.resources.requests.memory) &&
+          has(c.resources.limits) && has(c.resources.limits.cpu) && has(c.resources.limits.memory)
+        )
+    - message: "Pods must run as non-root (runAsNonRoot: true) and disallow privilege escalation."
+      expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true &&
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) &&
+          c.securityContext.allowPrivilegeEscalation == false
+        )
+    - message: "Mutable :latest tags are prohibited; pin immutable @sha256 image digests."
+      expression: >-
+        object.spec.containers.all(c,
+          !c.image.endsWith(':latest') && c.image.contains('@sha256:')
+        )

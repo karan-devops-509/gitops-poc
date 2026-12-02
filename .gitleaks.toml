@@ -1,0 +1,11 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Allow Bitnami SealedSecret ciphertext in *.sealed.yaml files"
+paths = [
+  '''\.sealed\.yaml$'''
+]
+regexes = [
+  '''Ag[A-Za-z0-9+/=]{100,}'''
+]

@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: poc-prod
+
+resources:
+  - ../../base
+  - configmap.yaml
+  - poc-app-secret.sealed.yaml
+
+components:
+  - ../../../../components/hardening
+
+patches:
+  - target:
+      kind: Deployment
+      name: poc-app
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: poc-app
+      spec:
+        replicas: 2
+
+images:
+  - name: ghcr.io/karan-devops-509/poc-app
+    newName: nginxinc/nginx-unprivileged
+    digest: sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0
