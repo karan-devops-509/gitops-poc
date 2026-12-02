@@ -161,12 +161,11 @@ jobs:
           git commit -m "chore(${{ inputs.service_name }}): deploy ${TARGET_VER} to ${{ inputs.target_env }}"
           git push -u origin "$BRANCH"
 
+          PR_BODY=$(printf 'Automated GitOps PR from `%s` (`%s`).\n\n- **Environment:** `%s`\n- **Immutable Image:** `%s`\n- **Controls:** Trivy scanned, CycloneDX SBOM attached, Cosign signed.' \
+            "${{ github.repository }}" "${GITHUB_SHA::7}" "${{ inputs.target_env }}" "${TARGET_DIGEST}")
+
           gh pr create \
             --base main \
             --head "$BRANCH" \
             --title "chore(${{ inputs.service_name }}): update ${{ inputs.target_env }} to ${TARGET_VER}" \
-            --body "Automated GitOps PR from \`${{ github.repository }}\` (\`${GITHUB_SHA::7}\`).
-
-- **Environment:** \`${{ inputs.target_env }}\`
-- **Immutable Image:** \`${TARGET_DIGEST}\`
-- **Controls:** Trivy scanned, CycloneDX SBOM attached, Cosign signed."
+            --body "$PR_BODY"
