@@ -12,6 +12,6 @@ components:
 - ../../../../components/hardening
 
 images:
-- digest: sha256:09ee704c87e0b7f341504853f6e111bed69c0d0ffd2cd94802b0441a8cb91595
+- newTag: latest
   name: ghcr.io/karan-devops-509/poc-app
   newName: ghcr.io/karan-devops-509/poc-app
