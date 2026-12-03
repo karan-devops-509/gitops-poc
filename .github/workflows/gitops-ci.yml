@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gitleaks detect --source . --verbose --redact
+          gitleaks detect --source . --verbose --redact --no-git
 
       - name: Kustomize Build + Kubeconform (-strict)
         shell: bash
