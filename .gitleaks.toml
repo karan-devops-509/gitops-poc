@@ -9,3 +9,15 @@ paths = [
 regexes = [
   '''Ag[A-Za-z0-9+/=]{100,}'''
 ]
+[[rules]]
+id = "k8s-sensitive-key-in-yaml"
+description = "Sensitive key name (PASS/SECRET/TOKEN) found in plain Kubernetes YAML"
+regex = '''(?im)^[ \t]*[A-Z0-9_]*(PASS|PASSWORD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*[ \t]*:[ \t]*['"]?([^\s'"#]{4,})'''
+[rules.allowlist]
+paths = ['''\.sealed\.yaml$''']
+
+[[rules]]
+id = "k8s-plain-secret-kind"
+description = "Plain Kubernetes Secret manifest is forbidden in GitOps repo (use SealedSecret)"
+regex = '''(?m)^kind:\s*Secret\s*$'''
+path = '''apps/.*\.ya?ml$'''
