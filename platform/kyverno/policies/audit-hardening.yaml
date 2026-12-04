@@ -1,0 +1,53 @@
+# platform/kyverno/policies/audit-hardening.yaml — READY MONDAY ON SANDBOX (Item 4, 0% Pod Blocking!)
+# Meeting Decision:
+#   - Deploy in validationActions: [Audit] FIRST so legacy v1 workloads NEVER get blocked.
+#   - Automatically writes PolicyReports for both ARGO #7 and YAML #7 (limits, runAsNonRoot, :latest).
+#   - Pull findings onto team Issue Board: kubectl get policyreport -A -o wide
+#   - Roll out on sandbox first; mirror to prod paired with P'Ice.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: audit-workload-hardening-and-limits
+  annotations:
+    policies.kyverno.io/title: Audit Workload Hardening, Resource Limits & Mutable Tags
+    policies.kyverno.io/category: DevSecOps Audit-First (Zero Disruption)
+    policies.kyverno.io/severity: medium
+spec:
+  validationActions:
+    - Audit
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: exclude-system-namespaces
+      expression: >-
+        !(object.metadata.namespace in [
+          'kube-system', 'kube-public', 'kube-node-lease',
+          'argocd', 'kyverno', 'tailscale', 'observability',
+          'cert-manager', 'ingress-nginx', 'calico-system',
+          'tigera-operator', 'cnpg-system'
+        ])
+  validations:
+    - message: "[YAML #7] Containers should define CPU/Memory requests and limits."
+      expression: >-
+        object.spec.containers.all(c,
+          has(c.resources) &&
+          has(c.resources.requests) && has(c.resources.requests.cpu) && has(c.resources.requests.memory) &&
+          has(c.resources.limits) && has(c.resources.limits.cpu) && has(c.resources.limits.memory)
+        )
+    - message: "[YAML #7] Pods should run as non-root (runAsNonRoot: true) and disallow privilege escalation."
+      expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true &&
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) &&
+          c.securityContext.allowPrivilegeEscalation == false
+        )
+    - message: "[ARGO #7] Avoid mutable :latest image tags."
+      expression: >-
+        object.spec.containers.all(c, !c.image.endsWith(':latest'))

@@ -1,0 +1,146 @@
+# .github/workflows/gitops-audit.yml — READY MONDAY (Items 2 & 3, 0% Impact on Direct Push)
+# Safe to drop into telehealth-thailand/gitops BEFORE the 164 -> 0 SealedSecrets migration:
+#   - Runs on ubuntu-latest (0 load on company arc-runner-set)
+#   - Never blocks git push origin main
+#   - Gitleaks scans ONLY new commit diff (before..sha) until full_secret_scan is enabled post-Seal
+#   - Kubeconform validates all overlays (both apps/<app>/<env> and apps/<app>/overlays/<env>)
+name: GitOps Post-Push Audit (Gitleaks Diff & Kubeconform)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_secret_scan:
+        description: "Scan full working tree (--no-git). Keep false until 164 -> 0 SealedSecrets is done."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  post-push-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks & kubeconform
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            | tar -xz -C "$HOME/.local/bin" gitleaks
+
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz \
+            | tar -xz -C "$HOME/.local/bin" kubeconform
+
+          "$HOME/.local/bin/gitleaks" version
+          "$HOME/.local/bin/kubeconform" -v
+
+      # Item 3 (YAML #9*): Diff-only Gitleaks before 164 -> 0 Seal finishes (0 legacy noise)
+      - name: Gitleaks Secret Detection (Diff Mode / Optional Full Tree)
+        id: gitleaks
+        shell: bash
+        run: |
+          set -euo pipefail
+          FULL_SCAN="${{ inputs.full_secret_scan || false }}"
+          MODE="diff"
+          STATUS="PASS"
+
+          set +e
+          if [ "$FULL_SCAN" = "true" ]; then
+            MODE="full-tree (--no-git)"
+            gitleaks detect --source . --no-git --verbose --redact > /tmp/gitleaks.log 2>&1
+            RC=$?
+          else
+            BEFORE="${{ github.event.before }}"
+            AFTER="${{ github.sha }}"
+            if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              RANGE="${BEFORE}..${AFTER}"
+            elif git rev-parse HEAD~1 >/dev/null 2>&1; then
+              RANGE="HEAD~1..HEAD"
+            else
+              RANGE="HEAD"
+            fi
+            MODE="commit-diff (${RANGE})"
+            gitleaks detect --source . --log-opts="$RANGE" --verbose --redact > /tmp/gitleaks.log 2>&1
+            RC=$?
+          fi
+          set -e
+
+          cat /tmp/gitleaks.log
+          if [ "$RC" -ne 0 ]; then
+            STATUS="FINDINGS (exit $RC)"
+            echo "::warning title=Gitleaks detected potential secret::Review gitops-audit logs (${MODE}) and rotate/seal immediately."
+          fi
+
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          echo "rc=${RC}" >> "$GITHUB_OUTPUT"
+
+      # Item 2 (YAML #10*): Kustomize + kubeconform -strict -ignore-missing-schemas across all overlay layouts
+      - name: Kustomize + Kubeconform (-strict, CRD-Safe)
+        id: kubeconform
+        shell: bash
+        run: |
+          set -euo pipefail
+          OK=0
+          FAIL=0
+          FAILED_LIST=""
+
+          while IFS= read -r dir; do
+            [ -z "$dir" ] && continue
+            set +e
+            OUT=$(kubectl kustomize "$dir" 2>&1 | kubeconform -strict -ignore-missing-schemas -summary - 2>&1)
+            RC=$?
+            set -e
+            if [ "$RC" -eq 0 ]; then
+              OK=$((OK + 1))
+              echo "[OK] $dir — $OUT"
+            else
+              FAIL=$((FAIL + 1))
+              FAILED_LIST="${FAILED_LIST}\n- \`${dir}\`: ${OUT}"
+              echo "::warning title=Kubeconform failed on ${dir}::${OUT}"
+            fi
+          done < <(find apps -name "kustomization.yaml" -exec dirname {} \; | grep -Ev '/base$' | sort -u)
+
+          echo "ok=${OK}" >> "$GITHUB_OUTPUT"
+          echo "fail=${FAIL}" >> "$GITHUB_OUTPUT"
+          printf "%b" "$FAILED_LIST" > /tmp/kubeconform_failures.md
+
+      - name: Write Post-Push Audit Summary
+        shell: bash
+        run: |
+          {
+            echo "## GitOps Post-Push Audit Summary"
+            echo ""
+            echo "| Check | Mode / Scope | Result |"
+            echo "|---|---|---|"
+            echo "| **Gitleaks (YAML #9*)** | \`${{ steps.gitleaks.outputs.mode }}\` | **${{ steps.gitleaks.outputs.status }}** |"
+            echo "| **Kubeconform -strict (YAML #10*)** | All discovered overlays (\`apps/**\`) | **${{ steps.kubeconform.outputs.ok }} OK / ${{ steps.kubeconform.outputs.fail }} Failed** |"
+            echo ""
+            if [ "${{ steps.kubeconform.outputs.fail }}" -gt 0 ]; then
+              echo "### Kubeconform Failures"
+              cat /tmp/kubeconform_failures.md
+            fi
+            if [ "${{ steps.gitleaks.outputs.rc }}" -ne 0 ]; then
+              echo "### Gitleaks Output (Redacted)"
+              echo '```text'
+              tail -n 60 /tmp/gitleaks.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Keep post-push audit non-blocking for direct pushes, or fail job if a NEW secret leaked so GitHub sends email/Teams alert:
+          if [ "${{ steps.gitleaks.outputs.rc }}" -ne 0 ] || [ "${{ steps.kubeconform.outputs.fail }}" -gt 0 ]; then
+            echo "Audit found issues — see Step Summary above."
+            exit 1
+          fi

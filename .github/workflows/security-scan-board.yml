@@ -1,0 +1,178 @@
+# .github/workflows/security-scan-board.yml — READY MONDAY (Items 1 & 7, 0% Impact on CI)
+# Out-of-Band Monthly/Weekly Trivy (--exit-code 0) + CycloneDX SBOM (syft):
+#   - NEVER blocks dev CI pipelines or loads company ARC runners (runs on ubuntu-latest)
+#   - Scans rendered K8s manifests (trivy config) + deployed images (trivy image + syft CycloneDX SBOM)
+#   - Generates an Issue-Board-ready Markdown summary + uploads 30-day triage artifact
+name: Out-of-Band Security Scan & CycloneDX SBOM
+
+on:
+  schedule:
+    # Start Monthly (1st of month 02:00 UTC / 09:00 TH); switch to '0 2 * * 1' for Weekly next month
+    - cron: '0 2 1 * *'
+  workflow_dispatch:
+    inputs:
+      severity:
+        description: "Trivy severities to report"
+        required: false
+        type: string
+        default: "CRITICAL,HIGH"
+      max_images:
+        description: "Max unique container images to scan per run"
+        required: false
+        type: string
+        default: "25"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  out-of-band-scan-sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Trivy, Syft & yq
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh \
+            | sh -s -- -b "$HOME/.local/bin"
+
+          curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+            | sh -s -- -b "$HOME/.local/bin"
+
+          curl -sSL https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64 \
+            -o "$HOME/.local/bin/yq"
+          chmod +x "$HOME/.local/bin/yq"
+
+          "$HOME/.local/bin/trivy" --version
+          "$HOME/.local/bin/syft" version
+
+      - name: Login to GHCR (Read-Only for Org Packages if Available)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || true
+
+      - name: Scan K8s Configs + Images (Trivy exit-code 0) & Generate CycloneDX SBOMs
+        id: scan
+        shell: bash
+        env:
+          SEVERITY: ${{ inputs.severity || 'CRITICAL,HIGH' }}
+          MAX_IMAGES: ${{ inputs.max_images || '25' }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports/sbom reports/images
+
+          # 1) Non-blocking K8s manifest misconfiguration scan
+          trivy config \
+            --exit-code 0 \
+            --skip-version-check \
+            --severity "$SEVERITY" \
+            --format json \
+            --output reports/gitops-misconfig.json \
+            apps/
+
+          MISCFG_CRIT=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="CRITICAL")] | length' reports/gitops-misconfig.json)
+          MISCFG_HIGH=$(jq '[.Results[]?.Misconfigurations[]? | select(.Severity=="HIGH")] | length' reports/gitops-misconfig.json)
+
+          # 2) Discover unique container images from all rendered Kustomize overlays
+          : > reports/raw-images.txt
+          while IFS= read -r dir; do
+            [ -z "$dir" ] && continue
+            kubectl kustomize "$dir" 2>/dev/null \
+              | yq '.. | select(has("image")) | .image' 2>/dev/null \
+              | grep -v '^---$' | grep -v '^null$' | sed 's/^["'"'"']//;s/["'"'"']$//' >> reports/raw-images.txt || true
+          done < <(find apps -name "kustomization.yaml" -exec dirname {} \; | grep -Ev '/base$' | sort -u)
+
+          sort -u reports/raw-images.txt | grep -E '.+' | head -n "$MAX_IMAGES" > reports/images.txt || true
+
+          # 3) Scan each image with Trivy (--exit-code 0) + generate CycloneDX SBOM via syft
+          {
+            echo "| Image | Trivy CRIT | Trivy HIGH | CycloneDX SBOM | Status |"
+            echo "|---|---:|---:|---|---|"
+          } > reports/image-table.md
+
+          SCANNED=0
+          SBOM_OK=0
+          SKIPPED=0
+
+          while IFS= read -r img; do
+            [ -z "$img" ] && continue
+            safe=$(echo "$img" | tr '/:@' '___' | cut -c1-120)
+            echo "=== [Out-of-Band] Scanning & SBOM: $img ==="
+
+            set +e
+            trivy image \
+              --exit-code 0 \
+              --skip-version-check \
+              --severity "$SEVERITY" \
+              --format json \
+              --output "reports/images/${safe}.json" \
+              "$img" >/tmp/trivy_img.log 2>&1
+            TRC=$?
+            set -e
+
+            if [ "$TRC" -eq 0 ] && [ -s "reports/images/${safe}.json" ] && jq -e '.Results' "reports/images/${safe}.json" >/dev/null 2>&1; then
+              SCANNED=$((SCANNED + 1))
+              CRIT=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' "reports/images/${safe}.json")
+              HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity=="HIGH")] | length' "reports/images/${safe}.json")
+              STATUS="Scanned"
+            else
+              SKIPPED=$((SKIPPED + 1))
+              CRIT="-"
+              HIGH="-"
+              STATUS="Skipped (auth/pull)"
+            fi
+
+            set +e
+            syft "$img" -o "cyclonedx-json=reports/sbom/${safe}.cdx.json" >/tmp/syft.log 2>&1
+            SRC=$?
+            set -e
+
+            if [ "$SRC" -eq 0 ] && [ -s "reports/sbom/${safe}.cdx.json" ]; then
+              SBOM_OK=$((SBOM_OK + 1))
+              PKGS=$(jq '.components | length' "reports/sbom/${safe}.cdx.json")
+              SBOM_CELL="${PKGS} pkgs"
+            else
+              SBOM_CELL="Skipped"
+            fi
+
+            echo "| \`${img}\` | ${CRIT} | ${HIGH} | ${SBOM_CELL} | ${STATUS} |" >> reports/image-table.md
+          done < reports/images.txt
+
+          echo "miscfg_crit=${MISCFG_CRIT}" >> "$GITHUB_OUTPUT"
+          echo "miscfg_high=${MISCFG_HIGH}" >> "$GITHUB_OUTPUT"
+          echo "scanned=${SCANNED}" >> "$GITHUB_OUTPUT"
+          echo "sbom_ok=${SBOM_OK}" >> "$GITHUB_OUTPUT"
+          echo "skipped=${SKIPPED}" >> "$GITHUB_OUTPUT"
+
+      - name: Write Triage & Issue-Board Summary
+        shell: bash
+        run: |
+          {
+            echo "## Out-of-Band Security Scan & CycloneDX SBOM Report (Non-Blocking)"
+            echo ""
+            echo "> **Mode:** Non-blocking (\`--exit-code 0\`) — DevSecOps triages real public/prod impact first, then files Severity-tagged Issues onto each team's board."
+            echo ""
+            echo "### 1. Kubernetes Manifest Misconfigurations (\`apps/\`)"
+            echo "- **CRITICAL:** ${{ steps.scan.outputs.miscfg_crit }}  |  **HIGH:** ${{ steps.scan.outputs.miscfg_high }}"
+            echo ""
+            echo "### 2. Container Image CVE & CycloneDX SBOM Summary"
+            echo "- **Images Scanned:** ${{ steps.scan.outputs.scanned }}  |  **SBOM Generated:** ${{ steps.scan.outputs.sbom_ok }}  |  **Skipped (Private/Auth):** ${{ steps.scan.outputs.skipped }}"
+            echo ""
+            cat reports/image-table.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Triage & SBOM Artifact (30-Day Retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-triage-and-sbom
+          path: reports/
+          retention-days: 30

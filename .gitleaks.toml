@@ -1,18 +1,26 @@
+# .gitleaks.toml — Drop-in Monday Guard (Works on both gitops-poc & telehealth-thailand/gitops)
+# Pre-Seal (Week 1): run in commit-diff mode (--log-opts="<before>..<after>") so legacy 164 files don't spam alerts.
+# Post-Seal (164 -> 0): run full-tree (--no-git) to guarantee zero plain Secrets ever return.
+
 [extend]
 useDefault = true
 
 [[allowlists]]
-description = "Allow Bitnami SealedSecret ciphertext in *.sealed.yaml files"
+description = "Allow Bitnami SealedSecret ciphertext inside *.sealed.yaml files only"
 paths = [
   '''\.sealed\.yaml$'''
 ]
 regexes = [
   '''Ag[A-Za-z0-9+/=]{100,}'''
 ]
+
 [[rules]]
 id = "k8s-sensitive-key-in-yaml"
-description = "Sensitive key name (PASS/SECRET/TOKEN) found in plain Kubernetes YAML"
-regex = '''(?im)^[ \t]*[A-Z0-9_]*(PASS|PASSWORD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*[ \t]*:[ \t]*['"]?([^\s'"#]{4,})'''
+description = "Uppercase sensitive env key (PASS/PASSWORD/PWD/SECRET/TOKEN/PRIVATE_KEY) with literal value in plain K8s YAML"
+# Case-sensitive UPPERCASE avoids false positives on standard K8s camelCase fields like secretName: or authSecret:
+regex = '''(?m)^[ \t]*[A-Z0-9_]*(PASS|PASSWORD|PWD|SECRET|TOKEN|PRIVATE_KEY)[A-Z0-9_]*[ \t]*:[ \t]*['"]?([^\s'"#$]{4,})'''
+secretGroup = 2
+path = '''(apps|shared-infra)/.*\.ya?ml$'''
 [rules.allowlist]
 paths = ['''\.sealed\.yaml$''']
 
@@ -20,4 +28,4 @@ paths = ['''\.sealed\.yaml$''']
 id = "k8s-plain-secret-kind"
 description = "Plain Kubernetes Secret manifest is forbidden in GitOps repo (use SealedSecret)"
 regex = '''(?m)^kind:\s*Secret\s*$'''
-path = '''apps/.*\.ya?ml$'''
+path = '''(apps|shared-infra)/.*\.ya?ml$'''
