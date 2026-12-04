@@ -24,6 +24,6 @@ patches:
     name: poc-app
 
 images:
-- digest: sha256:09ee704c87e0b7f341504853f6e111bed69c0d0ffd2cd94802b0441a8cb91595
+- digest: sha256:ca155e154e5ad981e602de7c607414f9f5642f5c589d3e1c3f41ec74c0a4d78f
   name: ghcr.io/karan-devops-509/poc-app
   newName: ghcr.io/karan-devops-509/poc-app
