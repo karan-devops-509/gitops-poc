@@ -3,4 +3,4 @@ kind: Kustomization
 namespace: poc-dev
 resources:
   - ../base
-  - billing-api-secret.yaml
+  - billing-api-secret.sealed.yaml
