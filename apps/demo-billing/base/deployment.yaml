@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-billing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo-billing
+  template:
+    metadata:
+      labels:
+        app: demo-billing
+    spec:
+      containers:
+        - name: app
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: billing-api-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

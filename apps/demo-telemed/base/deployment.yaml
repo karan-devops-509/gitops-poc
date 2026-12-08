@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-telemed
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo-telemed
+  template:
+    metadata:
+      labels:
+        app: demo-telemed
+    spec:
+      containers:
+        - name: api
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: telemed-db-secret
+            - secretRef:
+                name: telemed-api-secret
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
